@@ -36,7 +36,31 @@ jobs:
           printf '%s  %s\n' "$DIGEST" "$ARC" | shasum -a 256 -c -
           mkdir pkg
           tar -xzf "$ARC" -C pkg
+      - name: Install the signed CRAN release and manual tools on Intel macOS
+        if: runner.os == 'macOS' && matrix.arch == 'x86_64'
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          fetch() { curl --fail --location --retry 2 --connect-timeout 20 --max-time 240 "$1" -o "$2"; }
+          fetch https://cran.r-project.org/bin/macosx/big-sur-x86_64/base/R-4.6.2-x86_64.pkg r-intel.pkg
+          echo 'a93eca903bb78fcfe67d851e24e0b83e54112db0  r-intel.pkg' | shasum -c -
+          pkgutil --check-signature r-intel.pkg
+          sudo installer -pkg r-intel.pkg -target /
+          echo '/Library/Frameworks/R.framework/Resources/bin' >> "$GITHUB_PATH"
+          fetch https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3-bin-macos-x86_64.zip qpdf.zip
+          echo '0cb25c87144b084f4b964c032490c89d4af174cd6fde58204194250726f29778  qpdf.zip' | shasum -a 256 -c -
+          unzip -q qpdf.zip -d qpdf-tool
+          qbin=$(find "$PWD/qpdf-tool" -type f -name qpdf -print -quit)
+          "$qbin" --version
+          dirname "$qbin" >> "$GITHUB_PATH"
+          fetch 'https://github.com/htacg/tidy-html5/releases/download/5.8.0/tidy-5.8.0-macos-x86_64%2Barm64.pkg' tidy.pkg
+          echo 'c5225ae5c4dc7150b01716bd5e194ac3191991511875364cd51c7bcdfe8e3745  tidy.pkg' | shasum -a 256 -c -
+          sudo installer -pkg tidy.pkg -target /
+          /usr/local/bin/tidy -v
+          echo '/usr/local/bin' >> "$GITHUB_PATH"
       - uses: r-lib/actions/setup-r@v2
+        if: runner.os != 'macOS' || matrix.arch != 'x86_64'
         with:
           r-version: ${{ matrix.r }}
           use-public-rspm: true
@@ -60,7 +84,7 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then
             sudo apt-get update -qq
             sudo apt-get install -y tidy qpdf ghostscript
-          else
+          elif [[ "$(uname -m)" == arm64 ]]; then
             if ! brew list --versions tidy-html5 >/dev/null; then brew install tidy-html5; fi
             export PATH="$(brew --prefix tidy-html5)/bin:$PATH"
             echo "$(brew --prefix tidy-html5)/bin" >> "$GITHUB_PATH"
@@ -74,7 +98,17 @@ jobs:
             done
             exit 1
           }
+      - name: Install required and suggested CRAN binaries into an empty Intel library
+        if: runner.os == 'macOS' && matrix.arch == 'x86_64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export R_LIBS_USER="$RUNNER_TEMP/intel-R-library"
+          mkdir "$R_LIBS_USER"
+          echo "R_LIBS_USER=$R_LIBS_USER" >> "$GITHUB_ENV"
+          Rscript --vanilla -e 'd <- read.dcf("pkg/curelearning/DESCRIPTION"); p <- trimws(unlist(strsplit(d[1, c("Imports", "Suggests")], ","))); p <- setdiff(c(p,"V8"), rownames(installed.packages(priority="base"))); install.packages(p, repos="https://cloud.r-project.org", type="binary"); stopifnot(all(vapply(p, requireNamespace, logical(1), quietly=TRUE)))'
       - uses: r-lib/actions/setup-r-dependencies@v2
+        if: runner.os != 'macOS' || matrix.arch != 'x86_64'
         with:
           working-directory: pkg/curelearning
           cache: 'false'
