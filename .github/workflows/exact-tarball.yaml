@@ -1,0 +1,94 @@
+name: Exact curelearning 0.2.1 tarball
+'on':
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/cran-candidates/curelearning_0.2.1.tar.gz'
+      - '.github/workflows/exact-tarball.yaml'
+permissions:
+  contents: read
+env:
+  ARC: curelearning_0.2.1.tar.gz
+  DIGEST: 663c3ca384661620d93ed99da512c2fcd344b2ac5aa3352a66bf5f42d5c2ebf1
+  _R_CHECK_FORCE_SUGGESTS_: 'true'
+  _R_CHECK_LIMIT_CORES_: 'true'
+  _R_CHECK_CRAN_INCOMING_REMOTE_: 'true'
+jobs:
+  linux:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, r: devel, arch: x86_64}
+    steps: &check_steps
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify immutable input and architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          cp ".github/cran-candidates/$ARC" "$ARC"
+          printf '%s  %s\n' "$DIGEST" "$ARC" | shasum -a 256 -c -
+          mkdir pkg
+          tar -xzf "$ARC" -C pkg
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ matrix.r }}
+          use-public-rspm: true
+      - name: Record and validate R version and native architecture
+        shell: Rscript {0}
+        run: |
+          print(R.version)
+          if ("${{ matrix.r }}" == "devel") {
+            stopifnot(grepl("Under development", R.version$status, fixed = TRUE),
+                      as.integer(R.version[["svn rev"]]) >= 91059L)
+          }
+          expected <- if ("${{ matrix.arch }}" == "arm64") c("aarch64", "arm64") else "x86_64"
+          stopifnot(R.version$arch %in% expected)
+      - uses: r-lib/actions/setup-pandoc@v2
+      - uses: r-lib/actions/setup-tinytex@v2
+      - name: Prepare PDF manual tools
+        run: tlmgr install inconsolata helvetic courier times ec cm-super fancyvrb natbib url
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          working-directory: pkg/curelearning
+          cache: 'false'
+          extra-packages: any::V8
+      - name: Check original archive, not the extracted copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -a
+          Rscript --vanilla -e 'print(sessionInfo()); print(installed.packages()[c("FNN","survival","rpart","randomForestSRC","knitr","rmarkdown"),"Version"])'
+          unset NOT_CRAN _R_CHECK_SYSTEM_CLOCK_
+          R CMD check --as-cran "$ARC"
+          log=curelearning.Rcheck/00check.log
+          grep -Fx '* DONE' "$log"
+          if ! grep -Ex 'Status: (OK|1 NOTE)' "$log"; then exit 1; fi
+          if grep -q '^Status: 1 NOTE$' "$log"; then
+            grep -x 'New submission' "$log"
+            grep -Eq '^\* checking CRAN incoming feasibility .* NOTE$' "$log"
+          fi
+      - name: Log results even on failure
+        if: always()
+        shell: bash
+        run: |
+          for f in curelearning.Rcheck/00check.log curelearning.Rcheck/00install.out curelearning.Rcheck/tests/*.Rout.fail; do
+            if test -f "$f"; then cat "$f"; fi
+          done
+  macos:
+    needs: linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15, r: release, arch: arm64}
+          - {os: macos-15-intel, r: release, arch: x86_64}
+    steps: *check_steps
