@@ -52,8 +52,28 @@ jobs:
           stopifnot(R.version$arch %in% expected)
       - uses: r-lib/actions/setup-pandoc@v2
       - uses: r-lib/actions/setup-tinytex@v2
-      - name: Prepare PDF manual tools
-        run: tlmgr install inconsolata helvetic courier times ec cm-super fancyvrb natbib url
+      - name: Prepare and verify PDF and HTML manual tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          tlmgr install makeindex collection-latexrecommended inconsolata helvetic courier times ec cm-super fancyvrb natbib url
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y tidy qpdf ghostscript
+          else
+            if ! brew list --versions tidy-html5 >/dev/null; then brew install tidy-html5; fi
+            export PATH="$(brew --prefix tidy-html5)/bin:$PATH"
+            echo "$(brew --prefix tidy-html5)/bin" >> "$GITHUB_PATH"
+          fi
+          tidy -v
+          command -v makeindex
+          kpsewhich makeidx.sty
+          R CMD Rd2pdf --no-preview --no-clean --build-dir="$RUNNER_TEMP/manual-build" -o "$RUNNER_TEMP/manual.pdf" pkg/curelearning || {
+            for f in "$RUNNER_TEMP/manual-build"/*.log "$RUNNER_TEMP/manual-build"/*.ilg; do
+              if [[ -f "$f" ]]; then tail -n 120 "$f"; fi
+            done
+            exit 1
+          }
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
           working-directory: pkg/curelearning
